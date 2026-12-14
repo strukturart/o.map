@@ -383,38 +383,30 @@ export async function get_file(filename) {
   }
 
   if (!sdcard) {
-    return Promise.reject(new Error("DeviceStorage nicht verfügbar"));
+    throw new Error("DeviceStorage nicht verfügbar");
   }
 
   return new Promise((resolve, reject) => {
-    const request = sdcard.get(filename);
+    let request;
+
+    try {
+      request = sdcard.get(filename);
+    } catch (e) {
+      reject(e);
+      return;
+    }
 
     request.onsuccess = function () {
       resolve(this.result);
     };
 
     request.onerror = function () {
-      reject(new Error("Datei konnte nicht geladen werden: " + this.error));
+      reject(
+        request.error ??
+          new Error(`Datei konnte nicht geladen werden: ${filename}`),
+      );
     };
   });
-}
-
-function write_file(data, filename) {
-  var sdcard = navigator.getDeviceStorages("sdcard");
-  var file = new Blob([data], {
-    type: "text/plain",
-  });
-  var request = sdcard[1].addNamed(file, filename);
-
-  request.onsuccess = function () {
-    var name = this.result;
-    //toaster('File "' + name + '" successfully wrote on the sdcard storage area', 2000);
-  };
-
-  // An error typically occur if a file with the same name already exist
-  request.onerror = function () {
-    toaster("Unable to write the file: " + this.error, 2000);
-  };
 }
 
 export let sort_array = function (arr, item_key, type) {
@@ -989,7 +981,6 @@ export let downloadFile = async function (
 ) {
   let blob;
 
-  // 👉 GPX STRING erkennen
   if (typeof data === "string" && data.trim().startsWith("<")) {
     blob = new Blob([data], {
       type: mimeType || "application/gpx+xml",
@@ -1032,8 +1023,12 @@ export let downloadFile = async function (
   return new Promise((resolve, reject) => {
     const request = sdcard.addNamed(blob, filename + "." + fileextension);
 
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      resolve();
+    };
+    request.onerror = () => {
+      reject(request.error);
+    };
   });
 };
 

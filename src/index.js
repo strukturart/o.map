@@ -28,10 +28,6 @@ import * as turf from "@turf/turf";
 import { v4 as uuidv4 } from "uuid";
 import "leaflet-rotatedmarker";
 
-import { createElement, Files, Upload } from "lucide";
-
-import longpress from "long-press-event";
-
 //icons
 import {
   Layers,
@@ -43,7 +39,6 @@ import {
   Settings,
   Upload,
   List,
-  Navigation,
   Contact,
   Book,
   Clock,
@@ -51,6 +46,8 @@ import {
   MapPinPlus,
   StickyNote,
   Image,
+  createElement,
+  Files,
 } from "lucide";
 
 import {
@@ -63,26 +60,10 @@ import {
 
 dayjs.extend(duration);
 
-const markerIcon = new URL(
-  "./assets/css/images/marker-icon.png",
-  import.meta.url,
-).href;
-
-const followIcon = new URL("./assets/css/images/follow.svg", import.meta.url)
-  .href;
-
-const markerPoi = new URL("./assets/css/images/marker-poi.png", import.meta.url)
-  .href;
-
-const commonsMarker = new URL(
-  "./assets/css/images/marker-commons.png",
-  import.meta.url,
-).href;
-
-const startIcon = new URL("./assets/css/images/start.png", import.meta.url)
-  .href;
-
-const endIcon = new URL("./assets/css/images/end.png", import.meta.url).href;
+//polyfill
+if (window.NodeList && !NodeList.prototype.forEach) {
+  NodeList.prototype.forEach = Array.prototype.forEach;
+}
 
 function Icon(icon, size = 22) {
   const svg = createElement(icon, {
@@ -93,12 +74,19 @@ function Icon(icon, size = 22) {
   return m.trust(svg.outerHTML);
 }
 
+//UI helper select field
+function nextOption(select) {
+  if (!select?.options.length) return;
+  select.selectedIndex = (select.selectedIndex + 1) % select.options.length;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
 //build commons marker
 let buildCommonsMarker = (image) => {
   var commonsmarker = L.marker([image.lat, image.lng], {
     draggable: false,
     icon: L.icon({
-      iconUrl: commonsMarker,
+      iconUrl: "./assets/css/images/marker-commons.png",
       shadowUrl: null,
       iconSize: [21, 35],
       iconAnchor: [10, 17],
@@ -447,6 +435,89 @@ if (status.debug) {
     );
     return true;
   };
+}
+
+/////////////////
+///NAVIGATION
+/////////////////
+
+const nav = function (move) {
+  const active = document.activeElement;
+
+  if (
+    active.nodeName === "SELECT" ||
+    active.type === "date" ||
+    active.type === "time" ||
+    active.classList.contains("scroll")
+  ) {
+    return false;
+  }
+
+  const items = Array.from(
+    document.getElementById("app").querySelectorAll(".item"),
+  );
+
+  if (!items.length) return;
+
+  let currentIndex = items.indexOf(active);
+  console.log("currentIndex:", currentIndex, "active:", active);
+
+  if (currentIndex === -1) currentIndex = 0;
+
+  let next = currentIndex + move;
+
+  if (next < 0) next = items.length - 1;
+  if (next >= items.length) next = 0;
+
+  const targetElement = items[next];
+
+  if (targetElement) {
+    targetElement.focus();
+    scrollToCenter();
+  }
+};
+
+function scrollToCenter() {
+  var activeElement = document.activeElement;
+
+  if (!activeElement) {
+    return;
+  }
+
+  requestAnimationFrame(() => {
+    var rect = activeElement.getBoundingClientRect();
+    var scrollContainer = activeElement.parentNode;
+
+    while (scrollContainer && scrollContainer !== document.body) {
+      if (scrollContainer.scrollHeight > scrollContainer.clientHeight) {
+        break;
+      }
+      scrollContainer = scrollContainer.parentNode;
+    }
+
+    if (
+      scrollContainer &&
+      scrollContainer !== document.body &&
+      scrollContainer !== document.documentElement
+    ) {
+      var containerRect = scrollContainer.getBoundingClientRect();
+      var relativeY =
+        rect.top -
+        containerRect.top +
+        scrollContainer.scrollTop +
+        rect.height / 2;
+
+      scrollContainer.scrollTop = relativeY - scrollContainer.clientHeight / 2;
+    } else {
+      var targetY =
+        window.pageYOffset +
+        rect.top -
+        window.innerHeight / 2 +
+        rect.height / 2;
+
+      window.scrollTo(0, targetY);
+    }
+  });
 }
 
 //osm
@@ -827,7 +898,13 @@ const displayGPX = (gpxString, store = false, source, extension) => {
         }
 
         if (store && !status.notKaiOS) {
-          downloadFile(name, gpxString, "", "gpx");
+          downloadFile(name, gpxString, "", "gpx")
+            .then(() => {
+              side_toaster("success", 2000);
+            })
+            .catch((error) => {
+              side_toaster("success" + error, 2000);
+            });
         }
 
         if (!latlngs?.length) {
@@ -913,68 +990,84 @@ out center;
     "https://overpass.osm.ch/api/interpreter",
   ];
 
-  function tryFetch(urlIndex = 0) {
+  function tryFetch(urlIndex) {
+    if (typeof urlIndex === "undefined") {
+      urlIndex = 0;
+    }
+
     if (urlIndex >= urls.length) {
       side_toaster("Data not loaded", 2000);
       document.querySelector("#info").textContent = "";
       return;
     }
 
-    document.querySelector("#info").textContent = "load data..";
-    const url = urls[urlIndex];
+    var info = document.querySelector("#info");
+    info.textContent = "load data..";
 
-    // AbortController für Timeout erstellen
-    const controller = new AbortController();
-    const timeoutMs = 10000; // 10 Sekunden Timeout
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    var url = urls[urlIndex];
+    var timeoutMs = 10000;
+    var timeoutId;
 
-    fetch(url, {
+    var timeoutPromise = new Promise(function (resolve, reject) {
+      timeoutId = setTimeout(function () {
+        reject(new Error("Request timeout"));
+      }, timeoutMs);
+    });
+
+    var fetchPromise = fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
         "Accept": "application/json",
       },
       body: "data=" + encodeURIComponent(query),
-      signal: controller.signal, // AbortSignal übergeben
     })
-      .then(async (response) => {
-        clearTimeout(timeoutId); // Timeout clearen wenn erfolgreich
-
+      .then(function (response) {
         if (response.status === 504) {
-          throw new Error("Server Timeout (504) - trying next endpoint");
-        }
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+          throw new Error("Server Timeout (504)");
         }
 
-        const text = await response.text();
-        return JSON.parse(text);
+        if (!response.ok) {
+          throw new Error(
+            "HTTP " + response.status + ": " + response.statusText,
+          );
+        }
+
+        return response.text();
       })
-      .then((data) => {
+      .then(function (text) {
+        return JSON.parse(text);
+      });
+
+    Promise.race([fetchPromise, timeoutPromise])
+      .then(function (data) {
         if (data.elements && data.elements.length > 0) {
           renderPOIs(data);
-          document.querySelector("#info").textContent = "";
+          info.textContent = "";
         } else {
-          document.querySelector("#info").textContent = "No data found";
-          document.querySelector("#info").classList.add("animation");
-          setTimeout(() => {
-            document.querySelector("#info").textContent = "";
-            document.querySelector("#info").classList.remove("animation");
+          info.textContent = "No data found";
+          info.classList.add("animation");
+
+          setTimeout(function () {
+            info.textContent = "";
+            info.classList.remove("animation");
           }, 7000);
         }
       })
-      .catch((err) => {
-        clearTimeout(timeoutId); // Sicherstellen, dass Timeout immer gelöscht wird
-
-        // AbortError = Timeout
-        if (err.name === "AbortError") {
-          console.error(`Timeout at ${url} (${timeoutMs}ms)`);
+      .catch(function (err) {
+        if (err.message === "Request timeout") {
+          console.error("Timeout at " + url + " (" + timeoutMs + "ms)");
         } else {
-          console.error(`Error at ${url}: ${err.message}`);
+          console.error("Error at " + url + ": " + err.message);
         }
 
-        let delay = 2000 * Math.pow(2, urlIndex);
-        setTimeout(() => tryFetch(urlIndex + 1), delay);
+        var delay = 2000 * Math.pow(2, urlIndex);
+        setTimeout(function () {
+          tryFetch(urlIndex + 1);
+        }, delay);
+      })
+      .then(function () {
+        clearTimeout(timeoutId);
       });
   }
 
@@ -1094,7 +1187,7 @@ let createPOIMarker = async (
 
   const marker = L.marker([lat, lng], {
     icon: L.icon({
-      iconUrl: markerPoi,
+      iconUrl: "./assets/css/images/marker-poi.png",
       shadowUrl: null,
       iconSize: [17, 27],
       iconAnchor: [9, 27],
@@ -1155,7 +1248,7 @@ let createPOIMarker = async (
 let createStartMarker = (lat, lng) => {
   const marker = L.marker([lat, lng], {
     icon: L.icon({
-      iconUrl: startIcon,
+      iconUrl: "./assets/css/images/start.png",
       shadowUrl: null,
       iconSize: [17, 27],
       iconAnchor: [9, 27],
@@ -1177,7 +1270,7 @@ let createStartMarker = (lat, lng) => {
 let createEndMarker = (lat, lng) => {
   const marker = L.marker([lat, lng], {
     icon: L.icon({
-      iconUrl: endIcon,
+      iconUrl: "./assets/css/images/end.png",
       shadowUrl: null,
       iconSize: [17, 27],
       iconAnchor: [9, 27],
@@ -1457,9 +1550,17 @@ const initMap = () => {
 
   if (!status.share) {
     //last position
+
     localforage.getItem("lastPosition").then((e) => {
-      if (e.zoom != undefined || e.zoom != NaN)
-        if (!status.share) map.setView([e.lat, e.lng], e.zoom);
+      if (
+        e &&
+        Number.isFinite(e.lat) &&
+        Number.isFinite(e.lng) &&
+        Number.isFinite(e.zoom) &&
+        !status.share
+      ) {
+        map.setView([e.lat, e.lng], e.zoom);
+      }
     });
   } else {
     map.panTo([status.share.lat, status.share.lng], status.share.zoom);
@@ -1508,18 +1609,6 @@ const initMap = () => {
     localforage.setItem("lastPosition", mapState).then((e) => {
       updateUrlParams(mapState);
     });
-  });
-
-  const scripts = [
-    "./assets/js/L.TileLayer.PouchDBCached.js",
-    "./assets/js/pouchdb_7.3.0_pouchdb.min.js",
-  ];
-
-  scripts.forEach((src) => {
-    const js = document.createElement("script");
-    js.type = "text/javascript";
-    js.src = src;
-    document.head.appendChild(js);
   });
 
   addTilesLayer(
@@ -1617,7 +1706,7 @@ const initMap = () => {
         mainmarker = L.marker([e.coords.latitude, e.coords.longitude], {
           draggable: false,
           icon: L.icon({
-            iconUrl: followIcon,
+            iconUrl: "./assets/css/images/follow.svg",
             shadowUrl: null,
             iconSize: [21, 35],
             iconAnchor: [10, 17],
@@ -1795,6 +1884,12 @@ const SearchInput = {
   oninit(vnode) {
     vnode.state.query = "";
     vnode.state.results = [];
+    vnode.state.searchTimeout = null;
+    vnode.state.searchId = 0;
+  },
+
+  onremove(vnode) {
+    clearTimeout(vnode.state.searchTimeout);
   },
 
   view(vnode) {
@@ -1807,15 +1902,33 @@ const SearchInput = {
         placeholder: vnode.attrs.placeholder || "search",
         value: state.query,
 
-        oninput: async (e) => {
+        oninput: (e) => {
           state.query = e.target.value;
 
-          state.results = await searchService.search(state.query);
+          clearTimeout(state.searchTimeout);
 
-          if (vnode.attrs.onResults) {
-            vnode.attrs.onResults(state.results);
-          }
-          m.redraw();
+          const query = state.query;
+          const searchId = ++state.searchId;
+
+          state.searchTimeout = setTimeout(async () => {
+            if (!query.trim()) {
+              state.results = [];
+              m.redraw();
+              return;
+            }
+
+            const results = await searchService.search(query);
+
+            if (searchId !== state.searchId) return;
+
+            state.results = results;
+
+            if (vnode.attrs.onResults) {
+              vnode.attrs.onResults(state.results);
+            }
+
+            m.redraw();
+          }, 300);
         },
       }),
 
@@ -1936,7 +2049,9 @@ let ors = async (from, to, apikey, profile) => {
 
     xhr.open(
       "POST",
-      "https://api.openrouteservice.org/v2/directions/" + profile + "/gpx",
+      "https://api.heigit.org/openrouteservice/v2/directions/" +
+        profile +
+        "/gpx",
     );
     xhr.setRequestHeader("Authorization", apikey);
     xhr.setRequestHeader("Content-Type", "application/json");
@@ -2695,6 +2810,14 @@ var menuView = {
     } else if (e.key === "SoftRight" || e.key === "Alt") {
       m.route.set("/menuView");
     }
+
+    if (e.key == "ArrowUp") {
+      nav(-1);
+    }
+
+    if (e.key == "ArrowDown") {
+      nav(+1);
+    }
   },
 
   oncreate: function () {
@@ -2852,6 +2975,14 @@ var imageryView = {
     } else if (e.key === "SoftRight" || e.key === "Alt") {
       m.route.set("/menuView");
     }
+
+    if (e.key == "ArrowUp") {
+      nav(-1);
+    }
+
+    if (e.key == "ArrowDown") {
+      nav(+1);
+    }
   },
 
   oncreate: function () {
@@ -2972,6 +3103,14 @@ var optionsView = {
       m.route.set("/mapView");
     } else if (e.key === "SoftRight" || e.key === "Alt") {
       m.route.set("/menuView");
+    }
+
+    if (e.key == "ArrowUp") {
+      nav(-1);
+    }
+
+    if (e.key == "ArrowDown") {
+      nav(+1);
     }
   },
 
@@ -3099,6 +3238,14 @@ var poiView = {
     } else if (e.key === "SoftRight" || e.key === "Alt") {
       m.route.set("/menuView");
     }
+
+    if (e.key == "ArrowUp") {
+      nav(-1);
+    }
+
+    if (e.key == "ArrowDown") {
+      nav(+1);
+    }
   },
 
   oncreate: function () {
@@ -3182,6 +3329,14 @@ var filesView = {
       m.route.set("/mapView");
     } else if (e.key === "SoftRight" || e.key === "Alt") {
       m.route.set("/menuView");
+    }
+
+    if (e.key == "ArrowUp") {
+      nav(-1);
+    }
+
+    if (e.key == "ArrowDown") {
+      nav(+1);
     }
   },
 
@@ -3297,22 +3452,23 @@ var filesView = {
                           }
 
                           get_file(item)
-                            .then((data) => {
-                              return data.text().then((gpxText) => {
-                                displayGPX(gpxText).then(() => {
-                                  m.route.set("/mapView");
+                            .then(async (data) => {
+                              const gpxText = await data.text();
+                              await displayGPX(gpxText);
 
-                                  button.classList.add("activ");
-                                  status.loadedFiles = [];
-                                  status.loadedFiles.push(
-                                    item.split("/").pop(),
-                                  );
-                                });
-                              });
+                              m.route.set("/mapView");
+                              button.classList.add("activ");
+                              status.loadedFiles = [item.split("/").pop()];
                             })
-
                             .catch((e) => {
-                              side_toaster(e, 2000);
+                              console.error(
+                                "Datei konnte nicht geladen werden:",
+                                e,
+                              );
+                              side_toaster(
+                                `Datei konnte nicht geladen werden: ${e?.message ?? String(e)}`,
+                                2000,
+                              );
                             });
                         },
                       },
@@ -3524,6 +3680,14 @@ var trackingView = {
     } else if (e.key === "SoftRight" || e.key === "Alt") {
       m.route.set("/menuView");
     }
+
+    if (e.key == "ArrowUp") {
+      nav(-1);
+    }
+
+    if (e.key == "ArrowDown") {
+      nav(+1);
+    }
   },
 
   oncreate: function () {
@@ -3642,6 +3806,14 @@ let searchView = {
     } else if (e.key === "SoftRight" || e.key === "Alt") {
       m.route.set("/menuView");
     }
+
+    if (e.key == "ArrowUp") {
+      nav(-1);
+    }
+
+    if (e.key == "ArrowDown") {
+      nav(+1);
+    }
   },
 
   oncreate: function () {
@@ -3713,7 +3885,6 @@ let searchView = {
               localforage
                 .setItem("search", status.search_collection)
                 .then(() => {
-                  // Warte kurz, bis das DOM aktualisiert ist, dann klick den Button
                   setTimeout(() => {
                     const firstButton = document.querySelector(
                       ".search-history button",
@@ -3744,11 +3915,11 @@ let searchView = {
                     {
                       class: "item",
                       tabIndex: 0,
-                      onclick: handleAction, // ← Hier direkt auf dem Button
+                      onclick: handleAction,
                       onkeydown: (e) => {
                         if (e.key === "Enter") {
                           e.preventDefault();
-                          e.target.click(); // Triggert einfach den Click des fokussierten Elements
+                          e.target.click();
                         }
                       },
                     },
@@ -3773,6 +3944,14 @@ var routingView = {
       m.route.set("/mapView");
     } else if (e.key === "SoftRight" || e.key === "Alt") {
       m.route.set("/menuView");
+    }
+
+    if (e.key == "ArrowUp") {
+      nav(-1);
+    }
+
+    if (e.key == "ArrowDown") {
+      nav(+1);
     }
   },
 
@@ -3822,31 +4001,47 @@ var routingView = {
             m("div", { class: "col-xs-11" }, [
               m("h2", "Profile"),
 
-              m("div", { class: "item input-parent", tabIndex: 0 }, [
-                m("label", { for: "routing-profile" }, "choose profile"),
+              m(
+                "div",
+                {
+                  class: "item input-parent",
+                  tabIndex: 0,
+                  onkeydown: (e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      e.stopPropagation();
 
-                m(
-                  "select",
-                  {
-                    id: "routing-profile",
-                    class: "select-box",
-                    value: settings.routinge_profile || "foot-hiking",
-                    onchange: (e) => {
-                      settings.routinge_profile = e.target.value;
-                    },
+                      const select = e.currentTarget.querySelector("select");
+                      if (select) nextOption(select);
+                    }
                   },
-                  [
-                    m(
-                      "option",
-                      { value: "cycling-mountain" },
-                      "cycling-mountain",
-                    ),
-                    m("option", { value: "cycling-road" }, "cycling-road"),
-                    m("option", { value: "foot-hiking" }, "foot-hiking"),
-                    m("option", { value: "driving-car" }, "driving-car"),
-                  ],
-                ),
-              ]),
+                },
+                [
+                  m("label", { for: "routing-profile" }, "choose profile"),
+
+                  m(
+                    "select",
+                    {
+                      id: "routing-profile",
+                      class: "select-box",
+                      value: settings.routinge_profile || "foot-hiking",
+                      onchange: (e) => {
+                        settings.routinge_profile = e.target.value;
+                      },
+                    },
+                    [
+                      m(
+                        "option",
+                        { value: "cycling-mountain" },
+                        "cycling-mountain",
+                      ),
+                      m("option", { value: "cycling-road" }, "cycling-road"),
+                      m("option", { value: "foot-hiking" }, "foot-hiking"),
+                      m("option", { value: "driving-car" }, "driving-car"),
+                    ],
+                  ),
+                ],
+              ),
             ]),
           ]),
 
@@ -3888,6 +4083,7 @@ var routingView = {
                         status.routingFrom.name + "-" + status.routingTo.name,
                     };
 
+                    console.log(e);
                     displayGPX(e, true, "routing", data).then((e) => {
                       m.route.set("/mapView");
                     });
@@ -3912,6 +4108,14 @@ var keyView = {
       m.route.set("/mapView");
     } else if (e.key === "SoftRight" || e.key === "Alt") {
       m.route.set("/menuView");
+    }
+
+    if (e.key == "ArrowUp") {
+      nav(-1);
+    }
+
+    if (e.key == "ArrowDown") {
+      nav(+1);
     }
   },
 
@@ -4049,6 +4253,14 @@ var aboutView = {
       m.route.set("/mapView");
     } else if (e.key === "SoftRight" || e.key === "Alt") {
       m.route.set("/menuView");
+    }
+
+    if (e.key == "ArrowUp") {
+      nav(-1);
+    }
+
+    if (e.key == "ArrowDown") {
+      nav(+1);
     }
   },
 
@@ -4191,6 +4403,14 @@ var settingsView = {
     } else if (e.key === "SoftRight" || e.key === "Alt") {
       m.route.set("/menuView");
     }
+
+    if (e.key == "ArrowUp") {
+      nav(-1);
+    }
+
+    if (e.key == "ArrowDown") {
+      nav(+1);
+    }
   },
 
   oncreate: function () {
@@ -4254,8 +4474,17 @@ var settingsView = {
                     tabIndex: 0,
                     oncreate: (vnode) => {
                       setTimeout(() => {
-                        vnode.dom.focus();
+                        document.querySelector(".item").focus();
                       }, 1000);
+                    },
+                    onkeydown: (e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        e.stopPropagation();
+
+                        const select = e.currentTarget.querySelector("select");
+                        if (select) nextOption(select);
+                      }
                     },
                   },
                   [
@@ -4300,25 +4529,45 @@ var settingsView = {
               m("section", [
                 m("h2", "Unit of measurement"),
 
-                m("div", { class: "item input-parent", tabIndex: 0 }, [
-                  m("label", { for: "measurement-unit" }, "choose unit system"),
+                m(
+                  "div",
+                  {
+                    class: "item input-parent",
+                    tabIndex: 0,
+                    onkeydown: (e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        e.stopPropagation();
 
-                  m(
-                    "select",
-                    {
-                      id: "measurement-unit",
-                      class: "select-box",
-                      value: settings.measurement,
-                      onchange: (e) => {
-                        settings.measurement = e.target.value;
-                      },
+                        const select = e.currentTarget.querySelector("select");
+                        if (select) nextOption(select);
+                      }
                     },
-                    [
-                      m("option", { value: "metric" }, "metric"),
-                      m("option", { value: "imperial" }, "imperial"),
-                    ],
-                  ),
-                ]),
+                  },
+                  [
+                    m(
+                      "label",
+                      { for: "measurement-unit" },
+                      "choose unit system",
+                    ),
+
+                    m(
+                      "select",
+                      {
+                        id: "measurement-unit",
+                        class: "select-box",
+                        value: settings.measurement,
+                        onchange: (e) => {
+                          settings.measurement = e.target.value;
+                        },
+                      },
+                      [
+                        m("option", { value: "metric" }, "metric"),
+                        m("option", { value: "imperial" }, "imperial"),
+                      ],
+                    ),
+                  ],
+                ),
               ]),
 
               // ===== OSM =====
@@ -4364,27 +4613,43 @@ var settingsView = {
               m("section", [
                 m("h2", "Weather radar layer"),
 
-                m("div", { class: "item input-parent", tabIndex: 0 }, [
-                  m(
-                    "label",
-                    { for: "radar-time" },
-                    "After what time to switch radar images?",
-                  ),
-                  m(
-                    "select",
-                    {
-                      id: "radar-time",
-                      class: "select-box",
-                      value: settings.radarTime,
-                      onchange: (e) => (settings.radarTime = e.target.value),
+                m(
+                  "div",
+                  {
+                    class: "item input-parent",
+                    tabIndex: 0,
+                    onkeydown: (e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        e.stopPropagation();
+
+                        const select = e.currentTarget.querySelector("select");
+                        if (select) nextOption(select);
+                      }
                     },
-                    [
-                      m("option", { value: "2000" }, "2 s"),
-                      m("option", { value: "3000" }, "3 s"),
-                      m("option", { value: "4000" }, "4 s"),
-                    ],
-                  ),
-                ]),
+                  },
+                  [
+                    m(
+                      "label",
+                      { for: "radar-time" },
+                      "After what time to switch radar images?",
+                    ),
+                    m(
+                      "select",
+                      {
+                        id: "radar-time",
+                        class: "select-box",
+                        value: settings.radarTime,
+                        onchange: (e) => (settings.radarTime = e.target.value),
+                      },
+                      [
+                        m("option", { value: "2000" }, "2 s"),
+                        m("option", { value: "3000" }, "3 s"),
+                        m("option", { value: "4000" }, "4 s"),
+                      ],
+                    ),
+                  ],
+                ),
               ]),
 
               // ===== Tracking =====
@@ -4423,6 +4688,15 @@ var settingsView = {
                   {
                     class: "item input-parent row middle-xs between-xs",
                     tabIndex: 0,
+                    onkeydown: (e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        e.stopPropagation();
+
+                        const select = e.currentTarget.querySelector("select");
+                        if (select) nextOption(select);
+                      }
+                    },
                   },
                   [
                     m(
@@ -4469,227 +4743,6 @@ m.route(root, "/intro", {
 });
 
 document.addEventListener("DOMContentLoaded", function (e) {
-  /////////////////
-  ///NAVIGATION
-  /////////////////
-
-  let nav = function (move) {
-    const active = document.activeElement;
-
-    if (
-      active.nodeName === "SELECT" ||
-      active.type === "date" ||
-      active.type === "time" ||
-      active.classList.contains("scroll")
-    ) {
-      return false;
-    }
-
-    const items = Array.from(
-      document.getElementById("app").querySelectorAll(".item"),
-    );
-
-    if (!items.length) return;
-
-    let currentIndex = items.indexOf(active);
-    console.log("currentIndex:", currentIndex, "active:", active);
-
-    if (currentIndex === -1) currentIndex = 0;
-
-    let next = currentIndex + move;
-
-    if (next < 0) next = items.length - 1;
-    if (next >= items.length) next = 0;
-
-    const targetElement = items[next];
-
-    if (targetElement) {
-      targetElement.focus();
-      scrollToCenter();
-    }
-  };
-
-  function scrollToCenter() {
-    var activeElement = document.activeElement;
-
-    if (!activeElement) {
-      return;
-    }
-
-    requestAnimationFrame(() => {
-      var rect = activeElement.getBoundingClientRect();
-      var scrollContainer = activeElement.parentNode;
-
-      while (scrollContainer && scrollContainer !== document.body) {
-        if (scrollContainer.scrollHeight > scrollContainer.clientHeight) {
-          break;
-        }
-        scrollContainer = scrollContainer.parentNode;
-      }
-
-      if (
-        scrollContainer &&
-        scrollContainer !== document.body &&
-        scrollContainer !== document.documentElement
-      ) {
-        var containerRect = scrollContainer.getBoundingClientRect();
-        var relativeY =
-          rect.top -
-          containerRect.top +
-          scrollContainer.scrollTop +
-          rect.height / 2;
-
-        scrollContainer.scrollTop =
-          relativeY - scrollContainer.clientHeight / 2;
-      } else {
-        var targetY =
-          window.pageYOffset +
-          rect.top -
-          window.innerHeight / 2 +
-          rect.height / 2;
-
-        window.scrollTo(0, targetY);
-      }
-    });
-  }
-
-  // ////////////////////////////
-  // //KEYPAD HANDLER////////////
-  // ////////////////////////////
-
-  let isKeyDownHandled = false;
-
-  document.addEventListener("keydown", function (event) {
-    if (!isKeyDownHandled) {
-      handleKeyDown(event); // Your keydown handler
-
-      isKeyDownHandled = true;
-
-      // Reset the flag after some time if needed, or based on your conditions
-      setTimeout(() => {
-        isKeyDownHandled = false;
-      }, 300); // Optional timeout to reset the flag after a short delay
-    }
-  });
-
-  let isKeyUpHandled = false;
-
-  document.addEventListener("keyup", function (event) {
-    if (!isKeyUpHandled) {
-      handleKeyUp(event); // Your keydown handler
-
-      isKeyUpHandled = true;
-
-      // Reset the flag after some time if needed, or based on your conditions
-      setTimeout(() => {
-        isKeyUpHandled = false;
-      }, 300); // Optional timeout to reset the flag after a short delay
-    }
-  });
-
-  let longpress = false;
-  const longpress_timespan = 2000;
-  let timeout;
-
-  function repeat_action(param) {
-    switch (param.key) {
-    }
-  }
-
-  //////////////
-  ////LONGPRESS
-  /////////////
-
-  function longpress_action(param) {
-    switch (param.key) {
-      case "Backspace":
-        window.close();
-        break;
-    }
-  }
-
-  // /////////////
-  // //SHORTPRESS
-  // ////////////
-
-  function shortpress_action(param) {
-    let r = m.route.get();
-
-    switch (param.key) {
-      case "ArrowUp":
-        nav(-1);
-
-        break;
-      case "ArrowDown":
-        nav(+1);
-        break;
-
-      case "Enter": {
-        const el = document.activeElement;
-
-        const container = el.closest(".input-parent");
-
-        if (container) {
-          const input = container.querySelector("input, select, textarea");
-
-          if (!input) return;
-
-          if (input.type === "checkbox") {
-            input.checked = !input.checked;
-            input.dispatchEvent(new Event("change", { bubbles: true }));
-          }
-
-          if (input.tagName === "SELECT") {
-            input.focus();
-            input.click();
-          }
-        }
-        break;
-      }
-    }
-  }
-
-  /////////////////////////////////
-  ////shortpress / longpress logic
-  ////////////////////////////////
-
-  function handleKeyDown(evt) {
-    if (evt.key == "Backspace" && document.activeElement.tagName != "INPUT") {
-      evt.preventDefault();
-    }
-
-    if (evt.key === "EndCall") {
-      evt.preventDefault();
-      window.close();
-    }
-    if (!evt.repeat) {
-      longpress = false;
-      timeout = setTimeout(() => {
-        longpress = true;
-        longpress_action(evt);
-      }, longpress_timespan);
-    }
-
-    if (evt.repeat) {
-      if (evt.key == "Backspace") evt.preventDefault();
-
-      if (evt.key == "Backspace") longpress = false;
-
-      repeat_action(evt);
-    }
-  }
-
-  function handleKeyUp(evt) {
-    if (evt.key == "Backspace") evt.preventDefault();
-
-    if (status.visibility === false) return false;
-
-    clearTimeout(timeout);
-    if (!longpress) {
-      shortpress_action(evt);
-    }
-  }
-
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       status.visibility = true;
@@ -4730,7 +4783,7 @@ try {
               console.log("Subscribed to general activity.");
             },
             (error) => {
-              alert("Error subscribing to activity:", error);
+              console.log("Error subscribing to activity:", error);
             },
           );
         } else {
@@ -4739,10 +4792,10 @@ try {
       }
     })
     .catch((error) => {
-      alert("Service Worker registration failed:", error);
+      console.log("Service Worker registration failed:", error);
     });
 } catch (e) {
-  alert("Error during Service Worker setup:");
+  console.log("Error during Service Worker setup:");
 }
 
 //redirect from openstreetmap

@@ -423,6 +423,12 @@ input:focus {
 
 .input-parent:focus {
   background: none;
+  color: white !important;
+}
+
+.input-parent:focus label {
+  background: none;
+  color: white !important;
 }
 
 .input-parent {
